@@ -3,9 +3,9 @@
 export interface ClipEntry {
   id: string;
   name: string;
-  type: 'video' | 'image';
+  type: "video" | "image";
   frames: number;
-  status: 'raw' | 'extracting' | 'masked' | 'ready' | 'complete' | 'error';
+  status: "raw" | "extracting" | "masked" | "ready" | "complete" | "error";
   thumbnail?: string;
   inputPath?: string;
   outputPath?: string;
@@ -20,12 +20,12 @@ export interface ClipEntry {
 }
 
 export interface InferenceParams {
-  model: 'sam2-large' | 'sam2-base' | 'sam2-small';
+  model: "sam2-large" | "sam2-base" | "sam2-small";
   refinementSteps: number;
   detailThreshold: number;
-  trackerModel: 'xmem' | 'deaot';
-  outputFormat: 'prores4444' | 'png-sequence' | 'exr-sequence';
-  colorSpace: 'srgb' | 'rec709' | 'acescg';
+  trackerModel: "xmem" | "deaot";
+  outputFormat: "prores4444" | "png-sequence" | "exr-sequence";
+  colorSpace: "srgb" | "rec709" | "acescg";
   preserveAlpha: boolean;
   inOutRange?: {
     start: number;
@@ -36,7 +36,7 @@ export interface InferenceParams {
 export interface ProcessingJob {
   id: string;
   clipId: string;
-  status: 'queued' | 'processing' | 'completed' | 'error';
+  status: "queued" | "processing" | "completed" | "error";
   progress: number;
   currentFrame: number;
   totalFrames: number;
@@ -59,6 +59,7 @@ export interface GPUInfo {
 export interface Project {
   id: string;
   name: string;
+  folderName: string;  // Actual folder name for routing
   clips: ClipEntry[];
   settings: InferenceParams;
   createdAt: string;
@@ -70,37 +71,40 @@ class CorridorKeyAPI {
   private baseUrl: string;
   private wsUrl: string;
 
-  constructor(baseUrl: string = 'http://localhost:8000/api') {
+  constructor(baseUrl: string = "http://localhost:8000/api") {
     this.baseUrl = baseUrl;
-    this.wsUrl = baseUrl.replace('http', 'ws').replace('/api', '') + '/api/ws';
+    this.wsUrl = baseUrl.replace("http", "ws").replace("/api", "") + "/api/ws";
   }
 
-  private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  private async request<T>(
+    endpoint: string,
+    options: RequestInit = {}
+  ): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30000); // 30 second timeout
-    
+
     try {
       const response = await fetch(url, {
         ...options,
         headers: {
-          'Content-Type': 'application/json',
+          "Content-Type": "application/json",
           ...options.headers,
         },
         signal: controller.signal,
       });
-      
+
       clearTimeout(timeoutId);
-      
+
       if (!response.ok) {
         throw new Error(`HTTP error! status: ${response.status}`);
       }
-      
+
       return response.json();
     } catch (error) {
       clearTimeout(timeoutId);
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error('Request timeout - please try again');
+      if (error instanceof Error && error.name === "AbortError") {
+        throw new Error("Request timeout - please try again");
       }
       throw error;
     }
@@ -108,8 +112,8 @@ class CorridorKeyAPI {
 
   // Project Management
   async createProject(name: string): Promise<Project> {
-    return this.request<Project>('/projects', {
-      method: 'POST',
+    return this.request<Project>("/projects", {
+      method: "POST",
       body: JSON.stringify({ name }),
     });
   }
@@ -118,30 +122,36 @@ class CorridorKeyAPI {
     return this.request<Project>(`/projects/${projectId}`);
   }
 
-  async updateProject(projectId: string, updates: Partial<Project>): Promise<Project> {
+  async updateProject(
+    projectId: string,
+    updates: Partial<Project>
+  ): Promise<Project> {
     return this.request<Project>(`/projects/${projectId}`, {
-      method: 'PATCH',
+      method: "PATCH",
       body: JSON.stringify(updates),
     });
   }
 
   async listProjects(): Promise<Project[]> {
-    return this.request<Project[]>('/projects');
+    return this.request<Project[]>("/projects");
   }
 
   // Clip Management
-  async uploadClip(file: File, projectId: string): Promise<ClipEntry> {
+  async uploadClip(file: File, projectId?: string): Promise<ClipEntry> {
     const formData = new FormData();
-    formData.append('file', file);
-    formData.append('projectId', projectId);
+    formData.append("file", file);
+    if (projectId) {
+      formData.append("project_id", projectId);
+    }
 
     const response = await fetch(`${this.baseUrl}/clips/upload`, {
-      method: 'POST',
+      method: "POST",
       body: formData,
     });
 
     if (!response.ok) {
-      throw new Error(`Upload Error: ${response.status} ${response.statusText}`);
+      const errorText = await response.text();
+      throw new Error(`Upload Error: ${response.status} - ${errorText}`);
     }
 
     return response.json();
@@ -151,16 +161,19 @@ class CorridorKeyAPI {
     return this.request<ClipEntry>(`/clips/${clipId}`);
   }
 
-  async updateClip(clipId: string, updates: Partial<ClipEntry>): Promise<ClipEntry> {
+  async updateClip(
+    clipId: string,
+    updates: Partial<ClipEntry>
+  ): Promise<ClipEntry> {
     return this.request<ClipEntry>(`/clips/${clipId}`, {
-      method: 'PATCH',
+      method: "PATCH",
       body: JSON.stringify(updates),
     });
   }
 
   async deleteClip(clipId: string): Promise<void> {
     await this.request<void>(`/clips/${clipId}`, {
-      method: 'DELETE',
+      method: "DELETE",
     });
   }
 
@@ -173,16 +186,19 @@ class CorridorKeyAPI {
   }
 
   // Processing
-  async startProcessing(clipId: string, params: InferenceParams): Promise<ProcessingJob> {
-    return this.request<ProcessingJob>('/processing/start', {
-      method: 'POST',
+  async startProcessing(
+    clipId: string,
+    params: InferenceParams
+  ): Promise<ProcessingJob> {
+    return this.request<ProcessingJob>("/processing/start", {
+      method: "POST",
       body: JSON.stringify({ clipId, params }),
     });
   }
 
   async stopProcessing(jobId: string): Promise<void> {
     await this.request<void>(`/processing/${jobId}/stop`, {
-      method: 'POST',
+      method: "POST",
     });
   }
 
@@ -191,27 +207,31 @@ class CorridorKeyAPI {
   }
 
   async getProcessingJobs(clipId?: string): Promise<ProcessingJob[]> {
-    const query = clipId ? `?clipId=${clipId}` : '';
+    const query = clipId ? `?clipId=${clipId}` : "";
     return this.request<ProcessingJob[]>(`/processing${query}`);
   }
 
   // System Info
   async getGPUInfo(): Promise<GPUInfo> {
-    return this.request<GPUInfo>('/system/gpu');
+    return this.request<GPUInfo>("/system/gpu");
   }
 
   async getSystemStatus(): Promise<{
-    status: 'ready' | 'busy' | 'error';
+    status: "ready" | "busy" | "error";
     activeJobs: number;
     queuedJobs: number;
   }> {
-    return this.request('/system/status');
+    return this.request("/system/status");
   }
 
   // Export
-  async exportClip(clipId: string, format: string, options: Record<string, unknown>): Promise<string> {
-    return this.request<string>('/export', {
-      method: 'POST',
+  async exportClip(
+    clipId: string,
+    format: string,
+    options: Record<string, unknown>
+  ): Promise<string> {
+    return this.request<string>("/export", {
+      method: "POST",
       body: JSON.stringify({ clipId, format, options }),
     });
   }
@@ -219,7 +239,9 @@ class CorridorKeyAPI {
   async downloadExport(exportId: string): Promise<Blob> {
     const response = await fetch(`${this.baseUrl}/export/${exportId}/download`);
     if (!response.ok) {
-      throw new Error(`Download Error: ${response.status} ${response.statusText}`);
+      throw new Error(
+        `Download Error: ${response.status} ${response.statusText}`
+      );
     }
     return response.blob();
   }

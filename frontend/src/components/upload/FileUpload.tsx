@@ -1,15 +1,22 @@
 "use client";
 
-import React, { useState, useCallback, useRef } from 'react';
-import { Card } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Progress } from '@/components/ui/progress';
-import { Badge } from '@/components/ui/badge';
-import { Upload, X, Film, Image as ImageIcon, AlertCircle, CheckCircle } from 'lucide-react';
-import { api, ClipEntry } from '@/lib/api';
+import React, { useState, useCallback, useRef } from "react";
+import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
+import { Badge } from "@/components/ui/badge";
+import {
+  Upload,
+  X,
+  Film,
+  Image as ImageIcon,
+  AlertCircle,
+  CheckCircle,
+} from "lucide-react";
+import { api, ClipEntry } from "@/lib/api";
 
 interface FileUploadProps {
-  projectId: string;
+  projectId?: string;
   onUploadComplete?: (clip: ClipEntry) => void;
   onUploadError?: (error: string) => void;
   maxFiles?: number;
@@ -19,7 +26,7 @@ interface FileUploadProps {
 interface UploadProgress {
   file: File;
   progress: number;
-  status: 'pending' | 'uploading' | 'processing' | 'complete' | 'error';
+  status: "pending" | "uploading" | "processing" | "complete" | "error";
   error?: string;
   clip?: ClipEntry;
 }
@@ -29,128 +36,91 @@ export const FileUpload: React.FC<FileUploadProps> = ({
   onUploadComplete,
   onUploadError,
   maxFiles = 10,
-  acceptedTypes = ['video/*', 'image/*']
+  acceptedTypes = ["video/*", "image/*"],
 }) => {
   const [isDragOver, setIsDragOver] = useState(false);
   const [uploads, setUploads] = useState<UploadProgress[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const uploadFile = useCallback(async (upload: UploadProgress) => {
-    try {
-      // Update status to uploading
-      setUploads(prev => prev.map(u => 
-        u.file === upload.file 
-          ? { ...u, status: 'uploading', progress: 0 }
-          : u
-      ));
-
-      // Create FormData with progress tracking
-      const formData = new FormData();
-      formData.append('file', upload.file);
-      formData.append('projectId', projectId);
-
-      // Use XMLHttpRequest for progress tracking
-      const xhr = new XMLHttpRequest();
-      
-      xhr.upload.addEventListener('progress', (e) => {
-        if (e.lengthComputable) {
-          const progress = Math.round((e.loaded / e.total) * 100);
-          setUploads(prev => prev.map(u => 
-            u.file === upload.file 
-              ? { ...u, progress }
+  const uploadFile = useCallback(
+    async (upload: UploadProgress) => {
+      try {
+        // Update status to uploading
+        setUploads((prev) =>
+          prev.map((u) =>
+            u.file === upload.file
+              ? { ...u, status: "uploading", progress: 50 }
               : u
-          ));
-        }
-      });
+          )
+        );
 
-      xhr.addEventListener('load', () => {
-        if (xhr.status === 200) {
-          try {
-            const clip: ClipEntry = JSON.parse(xhr.responseText);
-            setUploads(prev => prev.map(u => 
-              u.file === upload.file 
-                ? { ...u, status: 'complete', progress: 100, clip }
-                : u
-            ));
-            onUploadComplete?.(clip);
-          } catch {
-            setUploads(prev => prev.map(u => 
-              u.file === upload.file 
-                ? { ...u, status: 'error', error: 'Failed to parse response' }
-                : u
-            ));
-            onUploadError?.('Upload failed');
+        // Use the API client which properly handles CORS with fetch
+        const clip = await api.uploadClip(upload.file, projectId);
+
+        setUploads((prev) =>
+          prev.map((u) =>
+            u.file === upload.file
+              ? { ...u, status: "complete", progress: 100, clip }
+              : u
+          )
+        );
+        onUploadComplete?.(clip);
+      } catch (error) {
+        const errorMessage =
+          error instanceof Error ? error.message : "Upload failed";
+        setUploads((prev) =>
+          prev.map((u) =>
+            u.file === upload.file
+              ? { ...u, status: "error", error: errorMessage }
+              : u
+          )
+        );
+        onUploadError?.(errorMessage);
+      }
+    },
+    [projectId, onUploadComplete, onUploadError]
+  );
+
+  const handleFiles = useCallback(
+    async (files: File[]) => {
+      // Filter by accepted types
+      const validFiles = files.filter((file) => {
+        const isValidType = acceptedTypes.some((type) => {
+          if (type.endsWith("/*")) {
+            return file.type.startsWith(type.slice(0, -2));
           }
-        } else {
-          const errorMessage = xhr.statusText || 'Upload failed';
-          setUploads(prev => prev.map(u => 
-            u.file === upload.file 
-              ? { ...u, status: 'error', error: errorMessage }
-              : u
-          ));
-          onUploadError?.(errorMessage);
-        }
+          return file.type === type;
+        });
+
+        return isValidType && file.size > 0;
       });
 
-      xhr.addEventListener('error', () => {
-        setUploads(prev => prev.map(u => 
-          u.file === upload.file 
-            ? { ...u, status: 'error', error: 'Network error' }
-            : u
-        ));
-        onUploadError?.('Network error');
-      });
+      if (validFiles.length === 0) {
+        onUploadError?.("No valid files selected");
+        return;
+      }
 
-      xhr.open('POST', `${api['baseUrl']}/clips/upload`);
-      xhr.send(formData);
+      if (uploads.length + validFiles.length > maxFiles) {
+        onUploadError?.(`Maximum ${maxFiles} files allowed`);
+        return;
+      }
 
-    } catch {
-      setUploads(prev => prev.map(u => 
-        u.file === upload.file 
-          ? { ...u, status: 'error', error: 'Upload failed' }
-          : u
-      ));
-      onUploadError?.('Upload failed');
-    }
-  }, [projectId, onUploadComplete, onUploadError]);
+      // Add files to upload queue
+      const newUploads: UploadProgress[] = validFiles.map((file) => ({
+        file,
+        progress: 0,
+        status: "pending",
+      }));
 
-  const handleFiles = useCallback(async (files: File[]) => {
-    // Filter by accepted types
-    const validFiles = files.filter(file => {
-      const isValidType = acceptedTypes.some(type => {
-        if (type.endsWith('/*')) {
-          return file.type.startsWith(type.slice(0, -2));
-        }
-        return file.type === type;
-      });
-      
-      return isValidType && file.size > 0;
-    });
+      setUploads((prev) => [...prev, ...newUploads]);
 
-    if (validFiles.length === 0) {
-      onUploadError?.('No valid files selected');
-      return;
-    }
-
-    if (uploads.length + validFiles.length > maxFiles) {
-      onUploadError?.(`Maximum ${maxFiles} files allowed`);
-      return;
-    }
-
-    // Add files to upload queue
-    const newUploads: UploadProgress[] = validFiles.map(file => ({
-      file,
-      progress: 0,
-      status: 'pending'
-    }));
-
-    setUploads(prev => [...prev, ...newUploads]);
-
-    // Start uploads
-    for (const upload of newUploads) {
-      await uploadFile(upload);
-    }
-  }, [acceptedTypes, uploads.length, maxFiles, onUploadError, uploadFile]);
+      // Start uploads
+      for (const upload of newUploads) {
+        await uploadFile(upload);
+      }
+    },
+    [acceptedTypes, uploads.length, maxFiles, onUploadError, uploadFile]
+  );
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -162,48 +132,64 @@ export const FileUpload: React.FC<FileUploadProps> = ({
     setIsDragOver(false);
   }, []);
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragOver(false);
-    
-    const files = Array.from(e.dataTransfer.files);
-    handleFiles(files);
-  }, [handleFiles]);
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      setIsDragOver(false);
 
-  const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    handleFiles(files);
-  }, [handleFiles]);
+      const files = Array.from(e.dataTransfer.files);
+      handleFiles(files);
+    },
+    [handleFiles]
+  );
+
+  const handleFileSelect = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = Array.from(e.target.files || []);
+      handleFiles(files);
+    },
+    [handleFiles]
+  );
 
   const removeUpload = (index: number) => {
-    setUploads(prev => prev.filter((_, i) => i !== index));
+    setUploads((prev) => prev.filter((_, i) => i !== index));
   };
 
   const formatFileSize = (bytes: number): string => {
-    if (bytes === 0) return '0 Bytes';
+    if (bytes === 0) return "0 Bytes";
     const k = 1024;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+    const sizes = ["Bytes", "KB", "MB", "GB"];
     const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
   };
 
-  const getStatusIcon = (status: UploadProgress['status']) => {
+  const getStatusIcon = (status: UploadProgress["status"]) => {
     switch (status) {
-      case 'pending': return <Upload className="h-4 w-4" />;
-      case 'uploading': return <Upload className="h-4 w-4 animate-pulse" />;
-      case 'processing': return <AlertCircle className="h-4 w-4 animate-pulse" />;
-      case 'complete': return <CheckCircle className="h-4 w-4 text-green-500" />;
-      case 'error': return <AlertCircle className="h-4 w-4 text-red-500" />;
+      case "pending":
+        return <Upload className="h-4 w-4" />;
+      case "uploading":
+        return <Upload className="h-4 w-4 animate-pulse" />;
+      case "processing":
+        return <AlertCircle className="h-4 w-4 animate-pulse" />;
+      case "complete":
+        return <CheckCircle className="h-4 w-4 text-green-500" />;
+      case "error":
+        return <AlertCircle className="h-4 w-4 text-red-500" />;
     }
   };
 
-  const getStatusColor = (status: UploadProgress['status']) => {
+  const getStatusColor = (status: UploadProgress["status"]) => {
     switch (status) {
-      case 'pending': return 'bg-gray-500';
-      case 'uploading': return 'bg-blue-500';
-      case 'processing': return 'bg-orange-500';
-      case 'complete': return 'bg-green-500';
-      case 'error': return 'bg-red-500';
+      case "pending":
+        return "bg-gray-500";
+      case "uploading":
+        return "bg-blue-500";
+      case "processing":
+        return "bg-orange-500";
+      case "complete":
+        return "bg-green-500";
+      case "error":
+        return "bg-red-500";
     }
   };
 
@@ -212,9 +198,9 @@ export const FileUpload: React.FC<FileUploadProps> = ({
       {/* Drop Zone */}
       <Card
         className={`border-2 border-dashed rounded-none transition-colors ${
-          isDragOver 
-            ? 'border-[#FFF203] bg-[#2A2910]' 
-            : 'border-[#454430] bg-[#1A1900]'
+          isDragOver
+            ? "border-[#FFF203] bg-[#2A2910]"
+            : "border-[#454430] bg-[#1A1900]"
         }`}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -225,13 +211,14 @@ export const FileUpload: React.FC<FileUploadProps> = ({
             <div className="w-16 h-16 bg-[#2A2910] rounded-none flex items-center justify-center">
               <Upload className="h-8 w-8 text-[#E0E0E0]" />
             </div>
-            
+
             <div>
               <h3 className="text-lg font-semibold text-[#E0E0E0] mb-2">
                 Drop files here or click to browse
               </h3>
               <p className="text-sm text-[#999980] mb-4">
-                Supported formats: MP4, MOV, AVI, PNG, JPG, EXR (Max {formatFileSize(5 * 1024 * 1024 * 1024)})
+                Supported formats: MP4, MOV, AVI, PNG, JPG, EXR (Max{" "}
+                {formatFileSize(5 * 1024 * 1024 * 1024)})
               </p>
             </div>
 
@@ -246,7 +233,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({
               ref={fileInputRef}
               type="file"
               multiple
-              accept={acceptedTypes.join(',')}
+              accept={acceptedTypes.join(",")}
               onChange={handleFileSelect}
               className="hidden"
             />
@@ -261,13 +248,16 @@ export const FileUpload: React.FC<FileUploadProps> = ({
             <h4 className="text-sm font-semibold text-[#E0E0E0] mb-3">
               Upload Progress ({uploads.length}/{maxFiles})
             </h4>
-            
+
             <div className="space-y-3">
               {uploads.map((upload, index) => (
-                <div key={index} className="flex items-center space-x-3 p-3 bg-[#141300] rounded-none">
+                <div
+                  key={index}
+                  className="flex items-center space-x-3 p-3 bg-[#141300] rounded-none"
+                >
                   {/* File Icon */}
                   <div className="flex-shrink-0">
-                    {upload.file.type.startsWith('video/') ? (
+                    {upload.file.type.startsWith("video/") ? (
                       <Film className="h-8 w-8 text-[#999980]" />
                     ) : (
                       <ImageIcon className="h-8 w-8 text-[#999980]" />
@@ -281,7 +271,12 @@ export const FileUpload: React.FC<FileUploadProps> = ({
                         {upload.file.name}
                       </p>
                       <div className="flex items-center space-x-2">
-                        <Badge variant="secondary" className={`${getStatusColor(upload.status)} text-white border-0 rounded-none text-xs`}>
+                        <Badge
+                          variant="secondary"
+                          className={`${getStatusColor(
+                            upload.status
+                          )} text-white border-0 rounded-none text-xs`}
+                        >
                           {upload.status}
                         </Badge>
                         <Button
@@ -299,7 +294,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({
                       <span className="text-xs text-[#999980]">
                         {formatFileSize(upload.file.size)}
                       </span>
-                      {upload.status === 'uploading' && (
+                      {upload.status === "uploading" && (
                         <>
                           <span className="text-xs text-[#999980]">•</span>
                           <span className="text-xs text-[#FFF203]">
@@ -310,12 +305,10 @@ export const FileUpload: React.FC<FileUploadProps> = ({
                     </div>
 
                     {/* Progress Bar */}
-                    {(upload.status === 'uploading' || upload.status === 'processing') && (
+                    {(upload.status === "uploading" ||
+                      upload.status === "processing") && (
                       <div className="mt-2">
-                        <Progress 
-                          value={upload.progress} 
-                          className="h-1"
-                        />
+                        <Progress value={upload.progress} className="h-1" />
                       </div>
                     )}
 

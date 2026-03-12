@@ -73,10 +73,14 @@ export default function Home() {
         setCurrentFrame(job.currentFrame);
         setTotalFrames(job.totalFrames);
         setElapsedTime(
-          `${Math.floor(job.elapsedTime / 60)}:${(job.elapsedTime % 60).toString().padStart(2, "0")}`,
+          `${Math.floor(job.elapsedTime / 60)}:${(job.elapsedTime % 60)
+            .toString()
+            .padStart(2, "0")}`
         );
         setEta(
-          `${Math.floor(job.eta / 60)}:${(job.eta % 60).toString().padStart(2, "0")}`,
+          `${Math.floor(job.eta / 60)}:${(job.eta % 60)
+            .toString()
+            .padStart(2, "0")}`
         );
       },
       onJobCompleted: (job) => {
@@ -238,7 +242,7 @@ export default function Home() {
               </button>
             </div>
             <FileUpload
-              projectId={currentProject?.id || "default"}
+              projectId={currentProject?.id}
               onUploadComplete={handleUploadComplete}
               onUploadError={handleUploadError}
             />
@@ -261,8 +265,15 @@ export default function Home() {
               </button>
             </div>
             <ExportOptions
+              clips={clips}
               selectedClips={selectedClips}
-              onClose={() => setShowExport(false)}
+              onExportComplete={(job) => {
+                console.log("Export completed:", job);
+                setShowExport(false);
+              }}
+              onExportError={(error) => {
+                console.error("Export error:", error);
+              }}
             />
           </div>
         </div>
