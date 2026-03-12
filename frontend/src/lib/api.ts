@@ -59,7 +59,7 @@ export interface GPUInfo {
 export interface Project {
   id: string;
   name: string;
-  folderName: string;  // Actual folder name for routing
+  folderName: string; // Actual folder name for routing
   clips: ClipEntry[];
   settings: InferenceParams;
   createdAt: string;

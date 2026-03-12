@@ -154,7 +154,9 @@ export default function ProjectsPage() {
 
                     <div className="mt-6 flex space-x-2">
                       <Link
-                        href={`/projects/${encodeURIComponent(project.folderName)}`}
+                        href={`/projects/${encodeURIComponent(
+                          project.folderName
+                        )}`}
                         className="flex-1"
                       >
                         <Button className="w-full bg-[#2A2910] text-[#E0E0E0] hover:bg-[#3A3920] hover:text-[#FFF203] border-[#454430] rounded-none">
