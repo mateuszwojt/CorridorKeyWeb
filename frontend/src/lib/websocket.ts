@@ -1,15 +1,40 @@
-import { api, ProcessingJob, GPUInfo, ClipEntry } from './api';
+import { api, ProcessingJob, GPUInfo, ClipEntry } from "./api";
 
-export type WebSocketMessage = 
-  | { type: 'job.update'; data: ProcessingJob }
-  | { type: 'job.started'; data: ProcessingJob }
-  | { type: 'job.completed'; data: ProcessingJob }
-  | { type: 'job.error'; data: ProcessingJob & { error: string } }
-  | { type: 'gpu.update'; data: GPUInfo }
-  | { type: 'clip.update'; data: ClipEntry }
-  | { type: 'system.status'; data: { status: 'ready' | 'busy' | 'error'; activeJobs: number; queuedJobs: number } }
-  | { type: 'ping' }
-  | { type: 'pong' };
+export type WebSocketMessage =
+  | { type: "job.update"; data: ProcessingJob }
+  | { type: "job.started"; data: ProcessingJob }
+  | { type: "job.completed"; data: ProcessingJob }
+  | { type: "job.error"; data: ProcessingJob & { error: string } }
+  | { type: "gpu.update"; data: GPUInfo }
+  | { type: "clip.update"; data: ClipEntry }
+  | {
+      type: "extraction.progress";
+      data: {
+        clip_id: string;
+        clip_name: string;
+        current_frame: number;
+        total_frames: number;
+        progress: number;
+      };
+    }
+  | {
+      type: "extraction.completed";
+      data: { clip_id: string; clip_name: string; frames_extracted: number };
+    }
+  | {
+      type: "extraction.error";
+      data: { clip_id: string; clip_name: string; error: string };
+    }
+  | {
+      type: "system.status";
+      data: {
+        status: "ready" | "busy" | "error";
+        activeJobs: number;
+        queuedJobs: number;
+      };
+    }
+  | { type: "ping" }
+  | { type: "pong" };
 
 export type WebSocketEventHandler = {
   onJobUpdate?: (job: ProcessingJob) => void;
@@ -18,7 +43,28 @@ export type WebSocketEventHandler = {
   onJobError?: (job: ProcessingJob, error: string) => void;
   onGPUUpdate?: (gpu: GPUInfo) => void;
   onClipUpdate?: (clip: ClipEntry) => void;
-  onSystemStatus?: (status: { status: 'ready' | 'busy' | 'error'; activeJobs: number; queuedJobs: number }) => void;
+  onExtractionProgress?: (data: {
+    clip_id: string;
+    clip_name: string;
+    current_frame: number;
+    total_frames: number;
+    progress: number;
+  }) => void;
+  onExtractionCompleted?: (data: {
+    clip_id: string;
+    clip_name: string;
+    frames_extracted: number;
+  }) => void;
+  onExtractionError?: (data: {
+    clip_id: string;
+    clip_name: string;
+    error: string;
+  }) => void;
+  onSystemStatus?: (status: {
+    status: "ready" | "busy" | "error";
+    activeJobs: number;
+    queuedJobs: number;
+  }) => void;
   onConnect?: () => void;
   onDisconnect?: () => void;
   onError?: (error: Event) => void;
@@ -44,16 +90,16 @@ export class WebSocketService {
     }
 
     this.isConnecting = true;
-    
+
     try {
       this.ws = api.createWebSocket();
-      
+
       this.ws.onopen = () => {
-        console.log('WebSocket connected');
+        console.log("WebSocket connected");
         this.isConnecting = false;
         this.reconnectAttempts = 0;
         this.handlers.onConnect?.();
-        
+
         // Start ping interval to keep connection alive
         this.startPingInterval();
       };
@@ -63,28 +109,30 @@ export class WebSocketService {
           const message: WebSocketMessage = JSON.parse(event.data);
           this.handleMessage(message);
         } catch (error) {
-          console.error('Failed to parse WebSocket message:', error);
+          console.error("Failed to parse WebSocket message:", error);
         }
       };
 
       this.ws.onclose = (event) => {
-        console.log('WebSocket disconnected:', event.code, event.reason);
+        console.log("WebSocket disconnected:", event.code, event.reason);
         this.isConnecting = false;
         this.stopPingInterval();
         this.handlers.onDisconnect?.();
-        
-        if (!this.isManualClose && this.reconnectAttempts < this.maxReconnectAttempts) {
+
+        if (
+          !this.isManualClose &&
+          this.reconnectAttempts < this.maxReconnectAttempts
+        ) {
           this.scheduleReconnect();
         }
       };
 
       this.ws.onerror = (error) => {
-        console.error('WebSocket error:', error);
+        console.error("WebSocket error:", error);
         this.handlers.onError?.(error);
       };
-
     } catch (error) {
-      console.error('Failed to create WebSocket connection:', error);
+      console.error("Failed to create WebSocket connection:", error);
       this.isConnecting = false;
       this.scheduleReconnect();
     }
@@ -92,31 +140,43 @@ export class WebSocketService {
 
   private handleMessage(message: WebSocketMessage) {
     switch (message.type) {
-      case 'job.update':
+      case "job.update":
         this.handlers.onJobUpdate?.(message.data);
         break;
-      case 'job.started':
+      case "job.started":
         this.handlers.onJobStarted?.(message.data);
         break;
-      case 'job.completed':
+      case "job.completed":
         this.handlers.onJobCompleted?.(message.data);
         break;
-      case 'job.error':
-        this.handlers.onJobError?.(message.data, message.data.error || 'Unknown error');
+      case "job.error":
+        this.handlers.onJobError?.(
+          message.data,
+          message.data.error || "Unknown error"
+        );
         break;
-      case 'gpu.update':
+      case "gpu.update":
         this.handlers.onGPUUpdate?.(message.data);
         break;
-      case 'clip.update':
+      case "clip.update":
         this.handlers.onClipUpdate?.(message.data);
         break;
-      case 'system.status':
+      case "extraction.progress":
+        this.handlers.onExtractionProgress?.(message.data);
+        break;
+      case "extraction.completed":
+        this.handlers.onExtractionCompleted?.(message.data);
+        break;
+      case "extraction.error":
+        this.handlers.onExtractionError?.(message.data);
+        break;
+      case "system.status":
         this.handlers.onSystemStatus?.(message.data);
         break;
-      case 'ping':
-        this.send({ type: 'pong' });
+      case "ping":
+        this.send({ type: "pong" });
         break;
-      case 'pong':
+      case "pong":
         // Pong received, connection is alive
         break;
     }
@@ -125,7 +185,7 @@ export class WebSocketService {
   private startPingInterval() {
     this.stopPingInterval();
     this.pingInterval = setInterval(() => {
-      this.send({ type: 'ping' });
+      this.send({ type: "ping" });
     }, 30000); // Ping every 30 seconds
   }
 
@@ -139,16 +199,20 @@ export class WebSocketService {
   private scheduleReconnect() {
     setTimeout(() => {
       this.reconnectAttempts++;
-      console.log(`Attempting to reconnect (${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
+      console.log(
+        `Attempting to reconnect (${this.reconnectAttempts}/${this.maxReconnectAttempts})`
+      );
       this.connect();
     }, this.reconnectDelay * Math.pow(2, this.reconnectAttempts - 1)); // Exponential backoff
   }
 
-  public send(message: Omit<WebSocketMessage, 'type'> & { type: WebSocketMessage['type'] }) {
+  public send(
+    message: Omit<WebSocketMessage, "type"> & { type: WebSocketMessage["type"] }
+  ) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(message));
     } else {
-      console.warn('WebSocket not connected, message not sent:', message);
+      console.warn("WebSocket not connected, message not sent:", message);
     }
   }
 
@@ -157,7 +221,7 @@ export class WebSocketService {
   }
 
   public unsubscribe(handlers: Partial<WebSocketEventHandler>) {
-    Object.keys(handlers).forEach(key => {
+    Object.keys(handlers).forEach((key) => {
       delete this.handlers[key as keyof WebSocketEventHandler];
     });
   }
@@ -165,7 +229,7 @@ export class WebSocketService {
   public disconnect() {
     this.isManualClose = true;
     this.stopPingInterval();
-    
+
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -175,11 +239,11 @@ export class WebSocketService {
   public reconnect() {
     this.isManualClose = false;
     this.reconnectAttempts = 0;
-    
+
     if (this.ws) {
       this.ws.close();
     }
-    
+
     this.connect();
   }
 
@@ -187,15 +251,20 @@ export class WebSocketService {
     return this.ws?.readyState === WebSocket.OPEN;
   }
 
-  public getConnectionState(): 'connecting' | 'open' | 'closing' | 'closed' {
-    if (!this.ws) return 'closed';
-    
+  public getConnectionState(): "connecting" | "open" | "closing" | "closed" {
+    if (!this.ws) return "closed";
+
     switch (this.ws.readyState) {
-      case WebSocket.CONNECTING: return 'connecting';
-      case WebSocket.OPEN: return 'open';
-      case WebSocket.CLOSING: return 'closing';
-      case WebSocket.CLOSED: return 'closed';
-      default: return 'closed';
+      case WebSocket.CONNECTING:
+        return "connecting";
+      case WebSocket.OPEN:
+        return "open";
+      case WebSocket.CLOSING:
+        return "closing";
+      case WebSocket.CLOSED:
+        return "closed";
+      default:
+        return "closed";
     }
   }
 }

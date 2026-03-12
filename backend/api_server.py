@@ -412,6 +412,8 @@ async def upload_clip(
             raise HTTPException(status_code=503, detail="Service not initialized")
             
         from backend.project import add_clips_to_project, create_project as create_project_backend, projects_root
+        from backend.clip_state import ClipState
+        from backend.job_queue import GPUJob, JobType
         import os
         import shutil
         
@@ -427,10 +429,14 @@ async def upload_clip(
         logger.info(f"Uploaded file: {file.filename} ({temp_file})")
         
         # Determine project path
-        if project_id and os.path.exists(project_id):
-            project_path = project_id
+        if project_id:
+            # Resolve project name/path to full path and add clip to existing project
+            project_path = resolve_project_path(project_id)
+            logger.info(f"Adding clip to existing project: {project_path}")
+            add_clips_to_project(project_path, [str(temp_file)], copy_source=True)
         else:
             # Create new project
+            logger.info("Creating new project for uploaded clip")
             project_path = create_project_backend(
                 str(temp_file),
                 copy_source=True,
@@ -438,7 +444,6 @@ async def upload_clip(
             )
         
         # Scan clips in the project
-        # scan_clips expects the clips directory or project root, not individual clip folders
         clips = corridor_service.scan_clips(project_path, allow_standalone_videos=True)
         
         project_clips_cache[project_path] = clips
@@ -447,7 +452,20 @@ async def upload_clip(
         new_clip = clips[-1] if clips else None
         
         if new_clip:
+            logger.info(f"New clip detected: {new_clip.name}, state={new_clip.state}, input_type={new_clip.input_asset.asset_type if new_clip.input_asset else 'None'}")
+            
             clip_model = clip_to_api_model(new_clip, project_path)
+            
+            # Check if clip needs frame extraction (video file)
+            if new_clip.input_asset and new_clip.input_asset.asset_type == "video":
+                if new_clip.state == ClipState.EXTRACTING:
+                    logger.info(f"Starting frame extraction for {new_clip.name}")
+                    # Start extraction job in background
+                    asyncio.create_task(extract_video_frames(new_clip))
+                else:
+                    logger.info(f"Clip {new_clip.name} has video input but state is {new_clip.state}, not EXTRACTING")
+            else:
+                logger.info(f"Clip {new_clip.name} does not need extraction (not a video or no input asset)")
             
             # Broadcast update
             await broadcast_message({
@@ -470,6 +488,87 @@ async def upload_clip(
     except Exception as e:
         logger.error(f"Error uploading file: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+async def extract_video_frames(clip):
+    """Extract video frames in background"""
+    from backend.ffmpeg_tools import extract_frames, probe_video, find_ffmpeg
+    from backend.clip_state import ClipState
+    import os
+    import threading
+    
+    try:
+        if not find_ffmpeg():
+            logger.error(f"FFmpeg not available for extraction of {clip.name}")
+            return
+        
+        # Determine output directory
+        frames_dir = os.path.join(clip.root_path, "Frames")
+        os.makedirs(frames_dir, exist_ok=True)
+        
+        # Get video info
+        video_info = probe_video(clip.input_asset.path)
+        total_frames = video_info.get("frame_count", 0)
+        
+        logger.info(f"Extracting {total_frames} frames from {clip.name}")
+        
+        # Get event loop for thread-safe async calls
+        loop = asyncio.get_event_loop()
+        
+        # Progress callback (called from thread, needs thread-safe async call)
+        def on_progress(current: int, total: int):
+            # Schedule coroutine from thread
+            asyncio.run_coroutine_threadsafe(
+                broadcast_message({
+                    "type": "extraction.progress",
+                    "data": {
+                        "clip_id": clip.root_path,
+                        "clip_name": clip.name,
+                        "current_frame": current,
+                        "total_frames": total,
+                        "progress": int((current / total) * 100) if total > 0 else 0
+                    }
+                }),
+                loop
+            )
+        
+        # Run extraction in thread pool to avoid blocking
+        frames_extracted = await loop.run_in_executor(
+            None,
+            lambda: extract_frames(
+                clip.input_asset.path,
+                frames_dir,
+                pattern="frame_%06d.png",
+                on_progress=on_progress,
+                cancel_event=None,  # Add missing parameter
+                total_frames=total_frames
+            )
+        )
+        
+        logger.info(f"Extracted {frames_extracted} frames for {clip.name}")
+        
+        # Update clip state
+        clip.find_assets()
+        
+        # Broadcast completion
+        await broadcast_message({
+            "type": "extraction.completed",
+            "data": {
+                "clip_id": clip.root_path,
+                "clip_name": clip.name,
+                "frames_extracted": frames_extracted
+            }
+        })
+        
+    except Exception as e:
+        logger.error(f"Frame extraction failed for {clip.name}: {e}", exc_info=True)
+        await broadcast_message({
+            "type": "extraction.error",
+            "data": {
+                "clip_id": clip.root_path,
+                "clip_name": clip.name,
+                "error": str(e)
+            }
+        })
 
 @app.get("/api/clips/{clip_id}")
 async def get_clip(clip_id: str):
@@ -624,15 +723,88 @@ async def get_system_status():
 async def export_clip(request: ExportRequest):
     """Export a clip"""
     try:
-        export_id = str(uuid.uuid4())
+        from backend.ffmpeg_tools import stitch_video, read_video_metadata, find_ffmpeg, find_ffprobe
         
-        # Simulate export processing
-        await asyncio.sleep(3)
+        # Check FFmpeg availability
+        if not find_ffmpeg() or not find_ffprobe():
+            raise HTTPException(status_code=500, detail="FFmpeg not available. Please install FFmpeg.")
         
-        logger.info(f"Exported clip {request.clip_id} as {request.format}")
-        return export_id
+        # Find the clip
+        clip = None
+        project_path = None
+        for proj_path, clips in project_clips_cache.items():
+            for c in clips:
+                if c.root_path == request.clip_id:
+                    clip = c
+                    project_path = proj_path
+                    break
+            if clip:
+                break
+        
+        if not clip:
+            raise HTTPException(status_code=404, detail="Clip not found")
+        
+        # Determine source directory based on format/options
+        output_type = request.options.get("output_type", "comp")
+        source_dir = os.path.join(clip.output_dir, output_type.capitalize())
+        
+        if not os.path.exists(source_dir) or not os.listdir(source_dir):
+            raise HTTPException(status_code=400, detail=f"No {output_type} frames found for export")
+        
+        # Get video metadata for fps
+        metadata = read_video_metadata(clip.root_path)
+        fps = metadata.get("fps", 24.0) if metadata else 24.0
+        
+        # Create export directory
+        exports_dir = os.path.join(clip.root_path, "_EXPORTS")
+        os.makedirs(exports_dir, exist_ok=True)
+        
+        # Generate export filename
+        export_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+        ext = ".mp4" if request.format == "mp4" else ".mov"
+        output_filename = f"{clip.name}_{output_type}_{export_id}{ext}"
+        output_path = os.path.join(exports_dir, output_filename)
+        
+        # Determine frame pattern
+        frames = sorted(os.listdir(source_dir))
+        if frames:
+            first = frames[0]
+            file_ext = os.path.splitext(first)[1]
+            pattern = f"frame_%06d{file_ext}"
+        else:
+            raise HTTPException(status_code=400, detail="No frames found to export")
+        
+        # Stitch video
+        stitch_video(
+            in_dir=source_dir,
+            out_path=output_path,
+            fps=fps,
+            pattern=pattern
+        )
+        
+        export_info = {
+            "export_id": export_id,
+            "clip_id": request.clip_id,
+            "name": output_filename,
+            "format": request.format,
+            "output_path": output_path,
+            "size": os.path.getsize(output_path) if os.path.exists(output_path) else 0,
+            "status": "completed",
+            "created_at": datetime.now().isoformat()
+        }
+        
+        logger.info(f"Exported clip {request.clip_id} to {output_path}")
+        
+        await broadcast_message({
+            "type": "export.completed",
+            "data": export_info
+        })
+        
+        return export_info
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Error exporting clip: {e}")
+        logger.error(f"Error exporting clip: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/export/{export_id}/download")
@@ -648,6 +820,67 @@ async def download_export(export_id: str):
     except Exception as e:
         logger.error(f"Error downloading export: {e}")
         raise HTTPException(status_code=404, detail="Export not found")
+
+# Settings endpoints
+class SettingsModel(BaseModel):
+    processing: Dict[str, Any] = {}
+    export: Dict[str, Any] = {}
+    ui: Dict[str, Any] = {}
+    advanced: Dict[str, Any] = {}
+
+@app.get("/api/settings")
+async def get_settings():
+    """Get application settings"""
+    try:
+        settings_file = Path("settings.json")
+        if settings_file.exists():
+            with open(settings_file, 'r') as f:
+                return json.load(f)
+        
+        # Return default settings
+        return {
+            "processing": {
+                "gpu_acceleration": True,
+                "max_concurrent_jobs": 1,
+                "memory_limit": "16GB",
+                "auto_save": True
+            },
+            "export": {
+                "default_format": "prores4444",
+                "quality": "high",
+                "color_space": "srgb",
+                "preserve_alpha": True
+            },
+            "ui": {
+                "theme": "dark",
+                "language": "en",
+                "auto_hide_panels": False,
+                "show_tooltips": True
+            },
+            "advanced": {
+                "enable_debug_mode": False,
+                "log_level": "info",
+                "cache_size": "10GB",
+                "temp_directory": str(Path("temp_uploads").absolute())
+            }
+        }
+    except Exception as e:
+        logger.error(f"Error getting settings: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/settings")
+async def update_settings(settings: SettingsModel):
+    """Update application settings"""
+    try:
+        settings_file = Path("settings.json")
+        with open(settings_file, 'w') as f:
+            json.dump(settings.dict(), f, indent=2)
+        
+        logger.info("Settings updated successfully")
+        return {"message": "Settings saved successfully"}
+    except Exception as e:
+        logger.error(f"Error updating settings: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.websocket("/api/ws")
 async def websocket_endpoint(websocket: WebSocket):

@@ -5,6 +5,16 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
   ArrowLeft,
   FolderPlus,
   Folder,
@@ -18,6 +28,9 @@ import { api, Project } from "@/lib/api";
 export default function ProjectsPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
+  const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [isCreating, setIsCreating] = useState(false);
 
   useEffect(() => {
     const loadProjects = async () => {
@@ -36,6 +49,30 @@ export default function ProjectsPage() {
 
   const formatDate = (dateString: string) => {
     return new Date(dateString).toLocaleDateString();
+  };
+
+  const handleCreateProject = async () => {
+    if (!newProjectName.trim()) return;
+
+    setIsCreating(true);
+    try {
+      const newProject = await api.createProject(newProjectName.trim());
+      setProjects([newProject, ...projects]);
+      setIsCreateDialogOpen(false);
+      setNewProjectName("");
+    } catch (error) {
+      console.error("Failed to create project:", error);
+      alert("Failed to create project. Please try again.");
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
+  const handleDialogOpenChange = (open: boolean) => {
+    setIsCreateDialogOpen(open);
+    if (!open) {
+      setNewProjectName("");
+    }
   };
 
   return (
@@ -64,7 +101,10 @@ export default function ProjectsPage() {
         </div>
 
         <div className="flex items-center space-x-4">
-          <Button className="bg-[#FFF203] text-black hover:bg-[#FFFF66] rounded-none">
+          <Button
+            className="bg-[#FFF203] text-black hover:bg-[#FFFF66] rounded-none"
+            onClick={() => setIsCreateDialogOpen(true)}
+          >
             <FolderPlus className="h-4 w-4 mr-2" />
             New Project
           </Button>
@@ -88,7 +128,10 @@ export default function ProjectsPage() {
                 <p className="text-[#999980] mb-6">
                   Create your first project to start processing media files
                 </p>
-                <Button className="bg-[#FFF203] text-black hover:bg-[#FFFF66] rounded-none">
+                <Button
+                  className="bg-[#FFF203] text-black hover:bg-[#FFFF66] rounded-none"
+                  onClick={() => setIsCreateDialogOpen(true)}
+                >
                   <FolderPlus className="h-4 w-4 mr-2" />
                   Create Project
                 </Button>
@@ -171,6 +214,56 @@ export default function ProjectsPage() {
           )}
         </div>
       </div>
+
+      {/* Create Project Dialog */}
+      <Dialog open={isCreateDialogOpen} onOpenChange={handleDialogOpenChange}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Create New Project</DialogTitle>
+            <DialogDescription>
+              Enter a name for your new project. This will create a new folder
+              to organize your media files.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-4">
+            <div className="space-y-2">
+              <Label htmlFor="project-name">Project Name</Label>
+              <Input
+                id="project-name"
+                placeholder="My Awesome Project"
+                value={newProjectName}
+                onChange={(e) => setNewProjectName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !isCreating) {
+                    handleCreateProject();
+                  }
+                }}
+                autoFocus
+              />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button
+              variant="ghost"
+              onClick={() => setIsCreateDialogOpen(false)}
+              disabled={isCreating}
+              className="text-[#E0E0E0] hover:text-[#FFF203] hover:bg-[#2A2910] border-0 rounded-none"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleCreateProject}
+              disabled={!newProjectName.trim() || isCreating}
+              className="bg-[#FFF203] text-black hover:bg-[#FFFF66] rounded-none"
+            >
+              <FolderPlus className="h-4 w-4 mr-2" />
+              {isCreating ? "Creating..." : "Create Project"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
